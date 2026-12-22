@@ -90,7 +90,13 @@ function Dashboard({
           </div>
           <span className="mast-rule" />
           <span className="mast-detail">Paper trading</span>
-          <button className="notes-button" onClick={() => notesRef.current?.showModal()}>
+          <button
+            className="notes-button"
+            onClick={() => {
+              setPlaying(false);
+              notesRef.current?.showModal();
+            }}
+          >
             Session notes
           </button>
         </div>
