@@ -2,7 +2,7 @@
 
 Market Replay is an educational paper-trading simulator for one fictional stock, Atlas Instruments (ALTS). Replay 78 five-minute observations, inspect the price and two moving averages, and follow each signal through to its simulated fill. All prices and trades are synthetic. No broker connection or account is needed.
 
-![Market Replay mark](frontend/public/symbol.svg)
+[Open the live replay](https://trading-replay-ij.bonny-plume-4618.chatgpt.site/)
 
 ## Try the dashboard
 
