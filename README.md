@@ -6,7 +6,11 @@ Market Replay is an educational paper-trading simulator for one fictional stock,
 
 ## Try the dashboard
 
-Use **Reset to open** to start at 09:30 ET. Press **Step** to advance by five market minutes or **Play** to run continuously. Switch the moving-average windows, drag the timeline or click the chart to inspect a particular time. The **Signals** and **Fills** tabs distinguish a decision from its execution.
+Use **Reset to open** to start at 09:30 ET. Press **Step** to advance by five market minutes or **Play** to run continuously. Switch the moving-average windows, drag the timeline or click the chart to inspect a particular time. Choose **Next event** to pause at a signal or fill. The **Signals** and **Fills** tabs distinguish a decision from its execution. Select any time in the log to revisit that observation.
+
+Open **Quick actions** with Cmd/Ctrl+K or the magnifying glass. The replay pauses while you search. Use the arrow keys and Enter to select an action, or Escape to close the menu.
+
+**Finish day** shows closing equity, account return and completed trades. Switch the moving-average windows at the close to compare the same session. **Export CSV** saves the observations through the selected time, including prices, signals, fills and account balances.
 
 ## Run the complete app with Docker
 

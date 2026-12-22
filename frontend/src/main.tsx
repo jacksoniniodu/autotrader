@@ -1,8 +1,9 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { attachCommands, type Command } from './commands';
 import { Chart } from './Chart';
 import { money, signedMoney } from './types';
-import type { Replay, Strategy, Side } from './types';
+import type { Replay, Strategy, Side, Tick } from './types';
 import './style.css';
 
 const presets: Record<Strategy, string> = {
@@ -31,6 +32,56 @@ function reason(side: Side, replay: Replay) {
   );
 }
 
+function equityPath(ticks: Tick[], initial: number) {
+  const values = ticks.map((t) => t.equityCents - initial);
+  const range = Math.max(1, ...values.map(Math.abs));
+  return values
+    .map(
+      (v, i) => (i ? 'L' : 'M') + (i * 250) / Math.max(1, values.length - 1) + ' ' + (28 - (v * 25) / range),
+    )
+    .join(' ');
+}
+
+function downloadSession(replay: Replay, observations: Tick[]) {
+  const dollars = (v: number | null) => (v === null ? '' : (v / 100).toFixed(2));
+  const data = [
+    [
+      'Time ET',
+      'Price USD',
+      'SMA ' + replay.fastWindow,
+      'SMA ' + replay.slowWindow,
+      'Signal',
+      'Status',
+      'Fill',
+      'Filled shares',
+      'Position',
+      'Cash USD',
+      'Equity USD',
+    ],
+    ...observations.map((t) => [
+      t.time,
+      dollars(t.priceCents),
+      dollars(t.fastCents),
+      dollars(t.slowCents),
+      t.signal?.side,
+      t.signal?.status,
+      t.fill?.side,
+      t.fill?.shares,
+      t.shares,
+      dollars(t.cashCents),
+      dollars(t.equityCents),
+    ]),
+  ];
+  const link = document.createElement('a');
+  link.download =
+    replay.symbol + '-' + replay.sessionDate + '-sma-' + replay.fastWindow + '-' + replay.slowWindow + '.csv';
+  link.href = URL.createObjectURL(
+    new Blob([data.map((row) => row.join(',')).join('\r\n')], { type: 'text/csv' }),
+  );
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 const openingCursor = (replay: Replay) => Math.min(58, replay.ticks.length - 1);
 
 function Dashboard({
@@ -47,6 +98,7 @@ function Dashboard({
   const [speed, setSpeed] = useState(1);
   const [tab, setTab] = useState<'fills' | 'signals'>('fills');
   const [markers, setMarkers] = useState(true);
+  const [hover, setHover] = useState<number | null>(null);
   const notesRef = useRef<HTMLDialogElement>(null);
   const end = replay.ticks.length - 1;
   const tick = replay.ticks[cursor];
@@ -54,7 +106,12 @@ function Dashboard({
   const fills = observations.filter((row) => row.fill);
   const signals = observations.filter((row) => row.signal);
   const pnl = tick.equityCents - replay.initialCashCents;
-  const change = tick.priceCents - replay.ticks[0].priceCents;
+  const selected = hover !== null && hover <= cursor ? replay.ticks[hover] : tick;
+  const change = selected.priceCents - replay.ticks[0].priceCents;
+  const nextEvent = replay.ticks.findIndex((t, i) => i > cursor && (t.signal || t.fill));
+  const finished = cursor === end;
+  const completeTrades = fills.filter((t) => t.fill?.side === 'sell').length;
+  const gain = pnl >= 0 ? 'positive' : 'negative';
   useEffect(() => {
     if (!playing) return;
     if (cursor >= end) {
@@ -67,12 +124,67 @@ function Dashboard({
 
   function seek(next: number) {
     setPlaying(false);
+    setHover(null);
     setCursor(next);
   }
   function togglePlay() {
     if (cursor === end) setCursor(0);
     setPlaying(!playing);
   }
+  const trigger = useRef<HTMLButtonElement>(null);
+  const actions = useRef<Command[]>([]);
+  useEffect(() => {
+    actions.current = [
+      {
+        label: finished ? 'Replay day' : 'Play',
+        hint: finished ? 'Restart at the opening price' : 'Resume the replay clock',
+        run: () => {
+          if (finished) setCursor(0);
+          setPlaying(true);
+        },
+      },
+      ...(nextEvent < 0
+        ? []
+        : [{ label: 'Next event', hint: 'Jump to the next signal or fill', run: () => seek(nextEvent) }]),
+      ...(!finished
+        ? [{ label: 'Finish day', hint: 'Show closing equity and all executions', run: () => seek(end) }]
+        : []),
+      { label: 'Reset to open', hint: 'Return to the first price', run: () => seek(0) },
+      {
+        label: 'Change strategy',
+        hint: 'Choose moving-average windows',
+        run: () => document.getElementById('strategy')?.focus(),
+      },
+      {
+        label: 'View signals',
+        hint: 'Inspect crossovers in the execution log',
+        run: () => {
+          setTab('signals');
+          document.getElementById('signals')?.focus();
+        },
+      },
+      {
+        label: 'Export CSV',
+        hint: 'Download prices and trades through this tick',
+        run: () => downloadSession(replay, observations),
+      },
+      {
+        label: 'Session notes',
+        hint: 'Read the simulation assumptions',
+        run: () => notesRef.current?.showModal(),
+      },
+    ];
+  });
+  useEffect(
+    () =>
+      attachCommands(
+        trigger.current!,
+        () => actions.current,
+        () => setPlaying(false),
+      ),
+    [],
+  );
+
   const rows = (tab === 'fills' ? fills : signals).slice().reverse();
   const date = new Intl.DateTimeFormat('en-US', {
     month: 'short',
@@ -90,6 +202,30 @@ function Dashboard({
           </div>
           <span className="mast-rule" />
           <span className="mast-detail">Paper trading</span>
+          <span className="date">{date}</span>
+          <button
+            ref={trigger}
+            className="command-trigger"
+            type="button"
+            aria-label="Quick actions"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Control+k Meta+k"
+            title="Find an action"
+          >
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <circle cx="10" cy="10" r="7" />
+              <path d="m15 15 6 6" />
+            </svg>
+            <kbd></kbd>
+          </button>
           <button
             className="notes-button"
             onClick={() => {
@@ -102,36 +238,25 @@ function Dashboard({
         </div>
       </header>
       <main>
-        <div className="title-row">
-          <div>
-            <h1>
-              {replay.company} <span>{replay.symbol}</span>
-            </h1>
-            <div className="dateline">
-              {date} · {replay.intervalMinutes}-minute simulation data
-            </div>
-          </div>
-          <div className="session-clock">
-            <span>Replay clock</span>
-            <strong>
-              {tick.time} <small>ET</small>
-            </strong>
-          </div>
-        </div>
-        <section className="metrics" aria-label="Portfolio at current observation">
-          <Metric label="Paper equity" value={money(tick.equityCents)} />
-          <Metric label="Session P&L" value={signedMoney(pnl)} color={pnl >= 0 ? 'positive' : 'negative'} />
-          <Metric label="Available cash" value={money(tick.cashCents)} />
-          <Metric label="Position" value={String(tick.shares)} suffix="shares" />
-        </section>
         <div className="workspace">
-          <section className="panel">
-            <div className="quote">
-              <h2>Share price</h2>
-              <strong>{money(tick.priceCents)}</strong>
-              <span className={change >= 0 ? 'positive' : 'negative'}>{signedMoney(change)} from open</span>
+          <section aria-label="Instrument and replay" className="market">
+            <div className="title-row">
+              <div>
+                <h1>
+                  <span>{replay.symbol}</span> {replay.company}
+                </h1>
+                <div className="dateline">Simulated · {replay.intervalMinutes} min · USD</div>
+              </div>
+              <div className="session-clock">
+                <span>{finished ? 'Complete' : playing ? 'Playing' : 'Paused'}</span>
+                <strong>{tick.time} ET</strong>
+              </div>
             </div>
-            <Chart replay={replay} cursor={cursor} onSeek={seek} showSignals={markers} />
+            <div className="quote">
+              <strong>{money(selected.priceCents)}</strong>
+              <span className={change >= 0 ? 'positive' : 'negative'}>{signedMoney(change)} from open</span>
+              {selected !== tick && <span className="inspect">Inspecting {selected.time} ET</span>}
+            </div>
             <div className="legend">
               <span>
                 <b className="key price" />
@@ -139,11 +264,11 @@ function Dashboard({
               </span>
               <span>
                 <b className="key fast" />
-                SMA {replay.fastWindow} {tick.fastCents === null ? '—' : money(tick.fastCents)}
+                SMA {replay.fastWindow} {selected.fastCents === null ? '—' : money(selected.fastCents)}
               </span>
               <span>
                 <b className="key slow" />
-                SMA {replay.slowWindow} {tick.slowCents === null ? '—' : money(tick.slowCents)}
+                SMA {replay.slowWindow} {selected.slowCents === null ? '—' : money(selected.slowCents)}
               </span>
               <label>
                 <input
@@ -151,49 +276,21 @@ function Dashboard({
                   checked={markers}
                   onChange={(event) => setMarkers(event.target.checked)}
                 />
-                Signal &amp; fill markers
+                Trade markers
               </label>
             </div>
-          </section>
-          <aside className="panel controls">
-            <h2>Replay controls</h2>
-            <label className="field" htmlFor="strategy">
-              Moving-average windows
-            </label>
-            <select
-              id="strategy"
-              value={strategy}
-              onChange={(event) => {
-                setPlaying(false);
-                changeStrategy(event.target.value as Strategy);
-              }}
-            >
-              {(Object.keys(presets) as Strategy[]).map((name) => (
-                <option key={name} value={name}>
-                  {presets[name]}
-                </option>
-              ))}
-            </select>
-            <div className="control-row">
-              <span>Playback speed</span>
-              <div className="seg" role="group" aria-label="Playback speed">
-                {[1, 2, 4].map((value) => (
-                  <button aria-pressed={speed === value} key={value} onClick={() => setSpeed(value)}>
-                    {value}×
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="slider-label">
-              <label htmlFor="timeline">Timeline</label>
-              <span>
-                {cursor + 1} / {end + 1}
-              </span>
-            </div>
+            <Chart
+              replay={replay}
+              cursor={cursor}
+              hover={hover}
+              setHover={setHover}
+              onSeek={seek}
+              showSignals={markers}
+            />
             <input
-              className="slider"
               id="timeline"
               type="range"
+              aria-label="Timeline"
               min={0}
               max={end}
               value={cursor}
@@ -207,31 +304,103 @@ function Dashboard({
                 ' of ' +
                 (end + 1)
               }
-              style={{
-                background:
-                  'linear-gradient(to right, var(--lime) ' +
-                  (cursor / end) * 100 +
-                  '%, #354240 ' +
-                  (cursor / end) * 100 +
-                  '%)',
-              }}
             />
-            <div className="range-labels">
-              <span>{replay.ticks[0].time}</span>
-              <span>{replay.ticks[end].time} ET</span>
-            </div>
             <div className="transport">
               <button className="play" onClick={togglePlay}>
                 <PlayIcon playing={playing} />
-                {playing ? 'Pause' : cursor === end ? 'Replay day' : 'Play'}
+                {playing ? 'Pause' : finished ? 'Replay day' : 'Play'}
               </button>
-              <button className="step" disabled={cursor === end} onClick={() => seek(cursor + 1)}>
-                Step <span aria-hidden="true">›|</span>
+              <button title="Advance by one price" disabled={finished} onClick={() => seek(cursor + 1)}>
+                Step
+              </button>
+              <button
+                title="Jump to the next signal or fill"
+                disabled={nextEvent < 0}
+                onClick={() => seek(nextEvent)}
+              >
+                Next event
+              </button>
+              <div className="seg" role="group" aria-label="Playback speed">
+                {[1, 2, 4].map((value) => (
+                  <button aria-pressed={speed === value} key={value} onClick={() => setSpeed(value)}>
+                    {value}×
+                  </button>
+                ))}
+              </div>
+              <button className="reset" onClick={() => seek(0)}>
+                Reset to open
+              </button>
+              <button
+                title="Show closing equity and all trades"
+                className="finish"
+                disabled={finished}
+                onClick={() => seek(end)}
+              >
+                Finish day
               </button>
             </div>
-            <button className="reset" onClick={() => seek(0)}>
-              Reset to open
-            </button>
+          </section>
+          <aside className="account">
+            <h2 role="status">{finished ? 'Session complete' : 'Paper account'}</h2>
+            <div className="balance">
+              <span>{finished ? 'Closing equity' : 'Equity'}</span>
+              <strong>{money(tick.equityCents)}</strong>
+              <svg
+                className={gain}
+                viewBox="0 0 250 56"
+                role="img"
+                aria-label="Account performance relative to starting equity"
+              >
+                <path d="M0 28H250" stroke="#657285" strokeDasharray="3 4" />
+                <path
+                  d={equityPath(observations, replay.initialCashCents)}
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  fill="none"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+            <Metric label="Session P&L" value={signedMoney(pnl)} color={gain} />
+            <Metric label="Available cash" value={money(tick.cashCents)} />
+            <Metric label="Position" value={String(tick.shares)} suffix="shares" />
+            {finished && (
+              <div className="summary">
+                <Metric
+                  label="Account return"
+                  value={((100 * pnl) / replay.initialCashCents).toFixed(3) + '%'}
+                  color={gain}
+                />
+                <p>
+                  {completeTrades} closed {completeTrades === 1 ? 'trade' : 'trades'} from {fills.length}{' '}
+                  fills. {tick.shares ? 'Open shares are valued at the last price.' : 'No shares left open.'}
+                </p>
+              </div>
+            )}
+            <div className="strategy">
+              <label htmlFor="strategy">Moving-average crossover</label>
+              <select
+                id="strategy"
+                value={strategy}
+                onChange={(event) => {
+                  setPlaying(false);
+                  changeStrategy(event.target.value as Strategy);
+                }}
+              >
+                {(Object.keys(presets) as Strategy[]).map((name) => (
+                  <option key={name} value={name}>
+                    {presets[name]}
+                  </option>
+                ))}
+              </select>
+              <p>
+                {finished
+                  ? 'Switch windows to compare results at the close.'
+                  : 'Buy ' +
+                    replay.lotSize +
+                    ' shares when the fast average crosses above the slow one. Sell on the reverse.'}
+              </p>
+            </div>
           </aside>
         </div>
         <section className="panel executions">
@@ -241,10 +410,17 @@ function Dashboard({
               <button aria-pressed={tab === 'fills'} onClick={() => setTab('fills')}>
                 Fills <span>{fills.length}</span>
               </button>
-              <button aria-pressed={tab === 'signals'} onClick={() => setTab('signals')}>
+              <button id="signals" aria-pressed={tab === 'signals'} onClick={() => setTab('signals')}>
                 Signals <span>{signals.length}</span>
               </button>
             </div>
+            <button
+              className="export"
+              onClick={() => downloadSession(replay, observations)}
+              title="Download all observations through the replay clock"
+            >
+              Export CSV
+            </button>
           </div>
           <div className="table-scroll" role="region" aria-label="Execution history" tabIndex={0}>
             <table aria-label={tab === 'fills' ? 'Simulated fills' : 'Trading signals'}>
@@ -263,7 +439,19 @@ function Dashboard({
                   const status = row.signal?.status;
                   return (
                     <tr key={row.time}>
-                      <td>{row.time}</td>
+                      <td>
+                        <button
+                          className="jump"
+                          aria-label={'Seek to ' + row.time}
+                          onClick={() => {
+                            seek(replay.ticks.indexOf(row));
+                            document.getElementById('timeline')?.focus({ preventScroll: true });
+                            window.scrollTo(0, 0);
+                          }}
+                        >
+                          {row.time}
+                        </button>
+                      </td>
                       <td>
                         <span className={'side ' + event.side}>{event.side}</span>
                       </td>
@@ -271,7 +459,9 @@ function Dashboard({
                         {tab === 'fills'
                           ? row.fill!.shares
                           : status === 'queued'
-                            ? 'Queued at signal'
+                            ? observations.find((t) => t.fill?.signalTime === row.time)
+                              ? 'Filled'
+                              : 'Queued'
                             : status === 'at_target'
                               ? 'Position unchanged'
                               : 'Session ended'}
@@ -295,9 +485,7 @@ function Dashboard({
             </div>
           )}
         </section>
-        <footer>
-          Prices in USD <span>·</span> New York time
-        </footer>
+        <footer>{date} · New York time · Select a time in the log to revisit it.</footer>
       </main>
       <dialog
         aria-labelledby="notes-heading"
@@ -313,7 +501,7 @@ function Dashboard({
           </button>
         </div>
         <p>
-          Atlas Instruments is fictional. Each session uses the same {replay.ticks.length} prices. The replay
+          {replay.company} is fictional. Each session uses the same {replay.ticks.length} prices. The replay
           starts at {replay.ticks[openingCursor(replay)].time} ET. Reset to {replay.ticks[0].time} ET to watch
           the full session.
         </p>
@@ -363,7 +551,7 @@ function Metric({
 
 function App() {
   const [strategy, setStrategy] = useState<Strategy>('classic');
-  const [replay, setReplay] = useState<Replay | null>(null);
+  const [loaded, setLoaded] = useState<{ strategy: Strategy; replay: Replay } | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -378,7 +566,7 @@ function App() {
         return response.json();
       })
       .then((data) => {
-        if (!controller.signal.aborted) setReplay(data);
+        if (!controller.signal.aborted) setLoaded({ strategy, replay: data });
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(true);
@@ -393,13 +581,22 @@ function App() {
         <button onClick={() => setAttempt(attempt + 1)}>Retry</button>
       </main>
     );
-  if (!replay)
+  if (!loaded)
     return (
       <main className="load" aria-busy="true">
         Loading session…
       </main>
     );
-  return <Dashboard replay={replay} strategy={strategy} changeStrategy={setStrategy} />;
+  return (
+    <>
+      {strategy !== loaded.strategy && (
+        <div className="loading" role="status">
+          Loading strategy…
+        </div>
+      )}
+      <Dashboard replay={loaded.replay} strategy={loaded.strategy} changeStrategy={setStrategy} />
+    </>
+  );
 }
 
 createRoot(document.getElementById('root')!).render(
